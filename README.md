@@ -131,6 +131,20 @@ staging run that tag. Then it waits until the app answers `200` with that commit
 in its `X-Revision` header, and fails the run if it does not within 700 s. A
 pull request or a red run deploys nothing.
 
+**Promotion to production, by hand.** `.github/workflows/promote.yml` runs only
+when started by hand on `course-2026-fallback-clean-bench`:
+
+```sh
+gh workflow run promote.yml --repo Utkarsh11sinha/MATHutrice --ref course-2026-fallback-clean-bench
+```
+
+It builds nothing. It reads the CI workflow's push runs on that branch, newest
+first, logs each one it skips, and takes the first whose `deploy to staging`
+passed. Then it deploys that run's image tag to production, with production's
+own secrets, through the same action staging uses. It reads the runs, not the
+staging app: after a failed deploy, staging is still set to an image that never
+answered, and that image is never promoted.
+
 **One process.** The image starts `uvicorn mathutrice.app:app`, as a local run
 does; the app's lifespan starts the hourly conversation clean-up inside it.
 

@@ -1,0 +1,91 @@
+# The Promotion: Fork production only ever receives an image that Fork staging
+# already received and answered with. Started by hand only, never on a push or
+# a schedule. It builds nothing: it finds the newest push run of the CI
+# workflow (architecture.yml) on the default branch whose `deploy to staging`
+# job passed, and deploys that run's image tag to production, with
+# production's own settings and secrets.
+#
+# It reads the runs, not the staging app: after a failed deploy, staging is
+# still set to the image that never answered, and that image must never be
+# promoted.
+name: Promotion
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  find-image:
+    name: find staging's last green deploy
+    # The production Environment only accepts this branch too.
+    if: github.ref == 'refs/heads/course-2026-fallback-clean-bench'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      image: ${{ steps.find.outputs.image }}
+    steps:
+      # Newest first. "deploy to staging" is the job's name in architecture.yml:
+      # renaming it there means renaming it here. Only the newest 100 push runs
+      # are read; with none whose deploy passed, nothing is promoted.
+      - name: Find the newest run whose deploy to staging passed
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: course-2026-fallback-clean-bench
+        run: |
+          runs=$(gh run list --workflow architecture.yml --branch "$BRANCH" --event push --limit 100 \
+            --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"')
+          while read -r run sha; do
+            [ -n "$run" ] || continue
+            deploy=$(gh run view "$run" --json jobs --jq '.jobs[] | select(.name == "deploy to staging") | .conclusion')
+            if [ "$deploy" = success ]; then
+              image="ghcr.io/${GITHUB_REPOSITORY,,}:$sha"
+              echo "Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run, commit $sha: deploy to staging passed"
+              echo "Promoting $image"
+              echo "image=$image" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Run $run, commit $sha: deploy to staging ${deploy:-did not run}, skipped"
+          done <<< "$runs"
+          echo "No push run on $BRANCH has a deploy to staging that passed: nothing to promote" >&2
+          exit 1
+
+  promote-production:
+    name: promote to production
+    needs: find-image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    environment:
+      name: production
+      url: https://${{ vars.AZURE_WEBAPP_NAME }}.azurewebsites.net
+    steps:
+      # For the deploy action only: nothing is built from this checkout.
+      - uses: actions/checkout@v4
+
+      - name: Log in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # The same action staging deploys with, so production is deployed the
+      # same way, with its own app and its own secrets.
+      - name: Deploy that image to production
+        uses: ./.github/actions/deploy-to-app-service
+        with:
+          image: ${{ needs.find-image.outputs.image }}
+          resource-group: ${{ vars.AZURE_RESOURCE_GROUP }}
+          app-name: ${{ vars.AZURE_WEBAPP_NAME }}
+          session-secret: ${{ secrets.SESSION_SECRET }}
+          dev-login-key: ${{ secrets.DEV_LOGIN_KEY }}
+          llm-api-key: ${{ secrets.LLM_API_KEY }}
