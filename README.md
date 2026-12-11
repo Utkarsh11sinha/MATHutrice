@@ -116,6 +116,44 @@ The first call answers `303` with a `Set-Cookie: session=…`. `role` is
 user's name, or one derived from the address. Add `-d 'key=…'` when
 `DEV_LOGIN_KEY` is set.
 
+## How this fork is deployed
+
+This fork runs on two Azure App Service apps on one Linux B1 plan, both always
+on: **Fork staging** (`utkarsh11sinha-mathutrice-staging.azurewebsites.net`)
+and **Fork production** (`utkarsh11sinha-mathutrice-production.azurewebsites.net`).
+
+**Deploy on green.** In `.github/workflows/architecture.yml`, the
+`deploy to staging` job runs only on a push to `course-2026-fallback-clean-bench`
+and only after the `architecture` and `test` jobs have passed on that commit.
+It builds the `Dockerfile` once, tags the image with the commit
+(`ghcr.io/utkarsh11sinha/mathutrice:<commit>`), pushes it to GHCR, and has
+staging run that tag. Then it waits until the app answers `200` with that commit
+in its `X-Revision` header, and fails the run if it does not within 700 s. A
+pull request or a red run deploys nothing.
+
+**One process.** The image starts `uvicorn mathutrice.app:app`, as a local run
+does; the app's lifespan starts the hourly conversation clean-up inside it.
+
+**Settings.** The workflow signs in to Azure through OpenID Connect as the
+GitHub Environment it runs in (`staging` or `production`), from that
+environment's `AZURE_*` variables: no Azure password is stored. Each deploy
+writes the app's settings: the environment's own secrets `SESSION_SECRET`,
+`DEV_LOGIN_KEY` and `LLM_API_KEY`, and constants the same in both,
+`AUTH_MODE=dev`, `DATABASE_URL=sqlite:///./mathutrice.db`, Mistral as the
+`LLM_BASE_URL`/`LLM_MODEL`, `WEBSITES_PORT=8000` and
+`WEBSITES_ENABLE_APP_SERVICE_STORAGE=false`.
+
+**Known limits.**
+
+- The data is reset at every deploy and every platform restart. App Service's
+  lasting storage, `/home`, is a network share on which SQLite cannot take its
+  locks, so the database lives on the container's own disk and the reference
+  data and demonstration accounts are inserted again at each start. Scores and
+  uploaded PDFs go with it.
+- Staging, production and a local run with the same `LLM_API_KEY` share one
+  Mistral quota: many requests from a laptop can make Mistral answer `429` to
+  production.
+
 ## Layout
 
 ```
