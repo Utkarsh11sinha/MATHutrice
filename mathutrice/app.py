@@ -172,6 +172,19 @@ app.add_middleware(
         max_age=3600,
 )
 
+# Le commit dont l'image a été construite (Dockerfile, `ARG REVISION`) ;
+# "unknown" hors d'une image. Le déploiement attend que ce commit réponde.
+REVISION = os.getenv("REVISION", "unknown")
+
+
+@app.middleware("http")
+async def send_revision(request: Request, call_next):
+    """Ajouté en dernier, donc le plus externe : chaque réponse, redirections
+    comprises, dit de quel commit vient l'image qui l'a servie."""
+    response = await call_next(request)
+    response.headers["X-Revision"] = REVISION
+    return response
+
 
 # ------------------------------------------------------------------
 # Paths
